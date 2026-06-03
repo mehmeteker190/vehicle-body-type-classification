@@ -1,0 +1,1524 @@
+================================================================================
+ARAÇ GÖVDE TİPİ SINIFLANDIRMA PROJESİ
+Öğrenci No: 230201114
+================================================================================
+
+
+################################################################################
+# DOSYA: src/utils.py
+################################################################################
+
+"""
+utils.py - Yardımcı fonksiyonlar ve sabitler
+Araç Gövde Tipi Sınıflandırma Projesi
+"""
+
+import os
+import torch
+
+# ============================================================
+# Sınıf Tanımları (Proje dokümanındaki sıralama 1-8)
+# ============================================================
+CLASS_NAMES_TR = {
+    1: "SUV",
+    2: "VAN",
+    3: "STATION WAGON",
+    4: "MİCRO",
+    5: "AÇIK TEKERLEKLİ (F1 ARAÇLARI)",
+    6: "SEDAN",
+    7: "HATCHBACK",
+    8: "PICK UP",
+}
+
+# Klasör adları (İngilizce, özel karakter yok)
+FOLDER_NAMES = [
+    "SUV",           # → Proje etiketi 1
+    "VAN",           # → Proje etiketi 2
+    "STATION_WAGON", # → Proje etiketi 3
+    "MICRO",         # → Proje etiketi 4
+    "OPEN_WHEEL",    # → Proje etiketi 5
+    "SEDAN",         # → Proje etiketi 6
+    "HATCHBACK",     # → Proje etiketi 7
+    "PICK_UP",       # → Proje etiketi 8
+]
+
+# Klasör adı → Proje etiket numarası (1-8)
+FOLDER_TO_LABEL = {name: idx + 1 for idx, name in enumerate(FOLDER_NAMES)}
+
+# Proje etiket numarası (1-8) → Klasör adı
+LABEL_TO_FOLDER = {v: k for k, v in FOLDER_TO_LABEL.items()}
+
+# ============================================================
+# Model ve Eğitim Sabitleri
+# ============================================================
+IMG_SIZE = 224
+BATCH_SIZE = 32
+NUM_CLASSES = 8
+LEARNING_RATE = 0.0001
+NUM_EPOCHS = 30
+EARLY_STOP_PATIENCE = 10
+DROPOUT_RATE = 0.3
+
+# ImageNet normalizasyon değerleri
+IMAGENET_MEAN = [0.485, 0.456, 0.406]
+IMAGENET_STD = [0.229, 0.224, 0.225]
+
+# ============================================================
+# Dosya Yolları
+# ============================================================
+def get_project_root():
+    """Proje kök dizinini döndürür (src/ klasörünün bir üstü)"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def get_dataset_dir():
+    """dataset/ klasör yolunu döndürür"""
+    return os.path.join(get_project_root(), "dataset")
+
+def get_output_dir():
+    """outputs/ klasör yolunu döndürür, yoksa oluşturur"""
+    output_dir = os.path.join(get_project_root(), "outputs")
+    os.makedirs(output_dir, exist_ok=True)
+    return output_dir
+
+def get_model_path():
+    """En iyi model dosyasının yolunu döndürür"""
+    return os.path.join(get_output_dir(), "best_model.pth")
+
+# ============================================================
+# Cihaz Seçimi
+# ============================================================
+def get_device():
+    """Mevcut en iyi cihazı döndürür (GPU varsa GPU, yoksa CPU)"""
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+        print(f"GPU kullanılıyor: {torch.cuda.get_device_name(0)}")
+    else:
+        device = torch.device("cpu")
+        print("CPU kullanılıyor")
+    return device
+
+# ============================================================
+# ImageFolder Index ↔ Proje Etiketi Dönüşümü
+# ============================================================
+def create_idx_to_label_mapping(class_to_idx):
+    """
+    ImageFolder'ın class_to_idx sözlüğünü alır,
+    model çıktı indeksi → proje etiketi (1-8) mapping'i döndürür.
+
+    ImageFolder sınıfları alfabetik sıralar (HATCHBACK=0, MICRO=1, ...),
+    ama proje dokümanı farklı sıralama istiyor (SUV=1, VAN=2, ...).
+    Bu fonksiyon bu dönüşümü yapar.
+
+    Args:
+        class_to_idx: ImageFolder.class_to_idx
+    Returns:
+        dict: {model_output_idx: project_label_1_to_8}
+    """
+    idx_to_label = {}
+    for folder_name, model_idx in class_to_idx.items():
+        if folder_name in FOLDER_TO_LABEL:
+            project_label = FOLDER_TO_LABEL[folder_name]
+            idx_to_label[model_idx] = project_label
+    return idx_to_label
+
+
+def get_model_size_mb(model_path):
+    """Model dosyasının boyutunu MB cinsinden döndürür"""
+    if not os.path.exists(model_path):
+        return 0.0
+    size_bytes = os.path.getsize(model_path)
+    size_mb = size_bytes / (1024 * 1024)
+    return size_mb
+
+
+################################################################################
+# DOSYA: src/dataset.py
+################################################################################
+
+"""
+dataset.py - Veri seti yükleme, augmentation ve DataLoader oluşturma
+
+Bu modül şunları sağlar:
+- Eğitim verisi için data augmentation pipeline
+- Doğrulama verisi için basit transform pipeline
+- ImageFolder ile veri yükleme
+- Train/Validation ayrımı (%80/%20)
+- Sınıf dağılımı raporu
+"""
+
+import os
+import torch
+from torch.utils.data import DataLoader, random_split, Dataset
+from torchvision import datasets, transforms
+from PIL import Image
+from collections import Counter
+
+from utils import (
+    IMG_SIZE, BATCH_SIZE, IMAGENET_MEAN, IMAGENET_STD,
+    FOLDER_NAMES, get_dataset_dir
+)
+
+
+# ============================================================
+# Transform Pipeline'ları
+# ============================================================
+def get_train_transforms():
+    """
+    Eğitim verisi için augmentation pipeline.
+    Augmentation sayesinde model farklı açı, ışık ve kırpma
+    koşullarında genelleme yapabilir (ezber yapmaz).
+    """
+    return transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.RandomResizedCrop(IMG_SIZE, scale=(0.8, 1.0)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomRotation(15),
+        transforms.ColorJitter(
+            brightness=0.2,
+            contrast=0.2,
+            saturation=0.2,
+            hue=0.1
+        ),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ])
+
+
+def get_val_transforms():
+    """
+    Doğrulama/test verisi için transform pipeline.
+    Augmentation yok — sadece boyutlandırma ve normalizasyon.
+    """
+    return transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.CenterCrop(IMG_SIZE),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ])
+
+
+# ============================================================
+# Özel Dataset Sınıfı (Farklı Transform Desteği)
+# ============================================================
+class TransformSubset(Dataset):
+    """
+    Bir ImageFolder veri setinin alt kümesine özel transform uygular.
+    Train ve validation setlerine farklı augmentation uygulanabilir.
+    """
+
+    def __init__(self, dataset, indices, transform):
+        self.dataset = dataset
+        self.indices = indices
+        self.transform = transform
+
+    def __getitem__(self, idx):
+        actual_idx = self.indices[idx]
+        img_path, label = self.dataset.samples[actual_idx]
+        img = Image.open(img_path).convert("RGB")
+
+        if self.transform:
+            img = self.transform(img)
+
+        return img, label
+
+    def __len__(self):
+        return len(self.indices)
+
+
+# ============================================================
+# Veri Yükleme ve DataLoader Oluşturma
+# ============================================================
+def create_data_loaders(dataset_dir=None, batch_size=None, val_split=0.2, num_workers=0):
+    """
+    Train ve validation DataLoader'larını oluşturur.
+
+    Args:
+        dataset_dir: Veri seti klasör yolu (varsayılan: project/dataset/)
+        batch_size: Batch boyutu (varsayılan: 32)
+        val_split: Validation oranı (varsayılan: %20)
+        num_workers: DataLoader worker sayısı (Windows'ta 0 önerilir)
+
+    Returns:
+        train_loader: Eğitim DataLoader'ı
+        val_loader: Doğrulama DataLoader'ı
+        class_to_idx: Sınıf adı → indeks sözlüğü
+        class_weights: Sınıf ağırlıkları (dengesiz veri dengesi için)
+    """
+    if batch_size is None:
+        batch_size = BATCH_SIZE
+
+    if dataset_dir is None:
+        dataset_dir = get_dataset_dir()
+
+    # Klasör kontrolü
+    if not os.path.exists(dataset_dir):
+        raise FileNotFoundError(
+            f"Veri seti klasörü bulunamadı: {dataset_dir}\n"
+            f"Lütfen aşağıdaki klasörleri oluşturup görselleri ekleyin:\n"
+            + "\n".join([f"  {dataset_dir}/{name}/" for name in FOLDER_NAMES])
+        )
+
+    # Mevcut alt klasörleri kontrol et
+    existing = [f for f in os.listdir(dataset_dir)
+                if os.path.isdir(os.path.join(dataset_dir, f))]
+    missing = [name for name in FOLDER_NAMES if name not in existing]
+    if missing:
+        print(f"  [!] Eksik sinif klasorleri: {missing}")
+
+    # ImageFolder ile tüm veri setini yükle
+    full_dataset = datasets.ImageFolder(dataset_dir)
+
+    # Sınıf dağılımını göster
+    print_class_distribution(full_dataset)
+
+    # Sınıf ağırlıklarını hesapla (dengesiz veri dengesi)
+    class_weights = compute_class_weights(full_dataset)
+
+    # Train/Validation ayrımı (seed=42 ile tekrarlanabilir)
+    total_size = len(full_dataset)
+    val_size = int(total_size * val_split)
+    train_size = total_size - val_size
+
+    generator = torch.Generator().manual_seed(42)
+    all_indices = torch.randperm(total_size, generator=generator).tolist()
+    train_indices = all_indices[:train_size]
+    val_indices = all_indices[train_size:]
+
+    # Ayrı transform'larla dataset oluştur
+    train_dataset = TransformSubset(full_dataset, train_indices, get_train_transforms())
+    val_dataset = TransformSubset(full_dataset, val_indices, get_val_transforms())
+
+    print(f"\n  Veri seti bölünmesi:")
+    print(f"   Eğitim:    {len(train_dataset)} görsel")
+    print(f"   Doğrulama: {len(val_dataset)} görsel")
+    print(f"   Toplam:    {total_size} görsel")
+
+    # DataLoader oluştur
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available()
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available()
+    )
+
+    return train_loader, val_loader, full_dataset.class_to_idx, class_weights
+
+
+# ============================================================
+# Sınıf Dağılımı Raporu
+# ============================================================
+def print_class_distribution(dataset):
+    """Sınıf dağılımını ekrana yazdırır ve dengesizlik uyarısı verir"""
+    class_counts = Counter([label for _, label in dataset.samples])
+    idx_to_class = {v: k for k, v in dataset.class_to_idx.items()}
+
+    print("\n  Sınıf Dağılımı:")
+    print("  " + "-" * 40)
+
+    for idx in sorted(class_counts.keys()):
+        class_name = idx_to_class[idx]
+        count = class_counts[idx]
+        bar = "#" * (count // 20)
+        print(f"   {class_name:20s} : {count:5d} {bar}")
+
+    print("  " + "-" * 40)
+    print(f"   {'TOPLAM':20s} : {sum(class_counts.values()):5d}")
+
+    # Dengesizlik uyarısı
+    min_count = min(class_counts.values())
+    max_count = max(class_counts.values())
+
+    if max_count > 3 * min_count:
+        print(f"\n   [!] UYARI: Siniflar arasinda ciddi dengesizlik!")
+        print(f"   En az: {min_count}, En çok: {max_count}")
+        print(f"   Dengesiz veri modelin performansını olumsuz etkileyebilir.")
+        print(f"   → Class weights ile dengeleme uygulanacak.")
+
+
+# ============================================================
+# Sınıf Ağırlıkları Hesaplama (Dengesiz Veri Dengesi)
+# ============================================================
+def compute_class_weights(dataset):
+    """
+    Sınıf ağırlıklarını inverse frequency yöntemiyle hesaplar.
+
+    Az temsil edilen sınıflar daha yüksek ağırlık alır, böylece
+    CrossEntropyLoss bu sınıflardaki hatalara daha fazla ceza verir.
+
+    Formül: weight_i = total_samples / (num_classes * count_i)
+
+    Returns:
+        torch.Tensor: Her sınıf için ağırlık değeri
+    """
+    class_counts = Counter([label for _, label in dataset.samples])
+    total = sum(class_counts.values())
+    num_classes = len(class_counts)
+
+    weights = []
+    for idx in sorted(class_counts.keys()):
+        count = class_counts[idx]
+        w = total / (num_classes * count)
+        weights.append(w)
+
+    weights_tensor = torch.FloatTensor(weights)
+
+    print(f"\n  Sınıf Ağırlıkları (Class Weights):")
+    idx_to_class = {v: k for k, v in dataset.class_to_idx.items()}
+    for idx in sorted(class_counts.keys()):
+        class_name = idx_to_class[idx]
+        print(f"   {class_name:20s} : {weights[idx]:.4f}")
+
+    return weights_tensor
+
+
+################################################################################
+# DOSYA: src/model.py
+################################################################################
+
+"""
+model.py - EfficientNet-B0 Model Mimarisi (Transfer Learning)
+
+Transfer Learning Nedir?
+- ImageNet (1.4 milyon görsel, 1000 sınıf) ile önceden eğitilmiş bir model alınır
+- Bu modelin öğrendiği genel özellikler (kenarlar, şekiller, dokular) korunur
+- Sadece son sınıflandırma katmanı 8 araç sınıfına göre değiştirilir
+- Böylece az veri ile bile yüksek doğruluk elde edilir
+
+Neden EfficientNet-B0?
+- Küçük model boyutu (~20MB, 95MB sınırının altında)
+- ImageNet'te yüksek doğruluk (77.1% top-1)
+- Hızlı inference süresi
+- Compound scaling ile verimli mimari
+"""
+
+import torch
+import torch.nn as nn
+from torchvision import models
+
+from utils import NUM_CLASSES, DROPOUT_RATE
+
+
+def create_model(num_classes=None, dropout_rate=None, pretrained=True):
+    """
+    EfficientNet-B0 modelini oluşturur ve son katmanı değiştirir.
+
+    Args:
+        num_classes: Sınıf sayısı (varsayılan: 8)
+        dropout_rate: Dropout oranı (varsayılan: 0.3)
+        pretrained: ImageNet ağırlıkları kullanılsın mı
+
+    Returns:
+        model: Hazırlanmış EfficientNet-B0 modeli
+    """
+    if num_classes is None:
+        num_classes = NUM_CLASSES
+    if dropout_rate is None:
+        dropout_rate = DROPOUT_RATE
+
+    # Pretrained EfficientNet-B0 yükle
+    if pretrained:
+        weights = models.EfficientNet_B0_Weights.IMAGENET1K_V1
+        model = models.efficientnet_b0(weights=weights)
+        print("  EfficientNet-B0 (ImageNet pretrained) yüklendi")
+    else:
+        model = models.efficientnet_b0(weights=None)
+        print("  EfficientNet-B0 (rastgele ağırlıklar) yüklendi")
+
+    # -------------------------------------------------------
+    # Son katmanı değiştir
+    # EfficientNet-B0 orijinal classifier:
+    #   Sequential(
+    #     (0): Dropout(p=0.2)
+    #     (1): Linear(in_features=1280, out_features=1000)
+    #   )
+    # Biz 1000 sınıfı 8 sınıfa düşürüyoruz
+    # -------------------------------------------------------
+    in_features = model.classifier[1].in_features  # 1280
+
+    model.classifier = nn.Sequential(
+        nn.Dropout(p=dropout_rate),
+        nn.Linear(in_features, num_classes)
+    )
+
+    print(f"   Son katman: {in_features} -> {num_classes} sınıf")
+    print(f"   Dropout: {dropout_rate}")
+
+    return model
+
+
+def freeze_backbone(model):
+    """
+    Feature extraction modu: Backbone (özellik çıkarma katmanları) dondurulur,
+    sadece son classifier katmanı eğitilir. Az veri varken faydalıdır.
+    """
+    for param in model.features.parameters():
+        param.requires_grad = False
+    print("  Backbone donduruldu (sadece classifier eğitilecek)")
+
+
+def unfreeze_backbone(model):
+    """
+    Fine-tuning modu: Tüm katmanlar eğitime açılır.
+    Daha fazla veri varken veya daha yüksek doğruluk istendiğinde kullanılır.
+    """
+    for param in model.parameters():
+        param.requires_grad = True
+    print("  Tüm katmanlar eğitime açıldı (fine-tuning)")
+
+
+def count_parameters(model):
+    """Model parametre sayısını hesaplar ve yazdırır"""
+    total = sum(p.numel() for p in model.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+    print(f"\n  Model Parametreleri:")
+    print(f"   Toplam:      {total:,}")
+    print(f"   Eğitilebilir: {trainable:,}")
+    print(f"   Dondurulan:  {total - trainable:,}")
+
+    return total, trainable
+
+
+################################################################################
+# DOSYA: src/train.py
+################################################################################
+
+"""
+train.py - Model Eğitim Döngüsü
+
+Bu script şunları yapar:
+1. Veri setini yükler ve train/val olarak böler
+2. EfficientNet-B0 modelini oluşturur
+3. CrossEntropyLoss + Adam optimizer ile eğitir
+4. EarlyStopping ile overfitting'i önler
+5. En iyi modeli ve eğitim geçmişini kaydeder
+
+Kullanım:
+    python src/train.py
+"""
+
+import os
+import sys
+import json
+import time
+import copy
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from utils import (
+    get_device, get_model_path, get_output_dir,
+    LEARNING_RATE, NUM_EPOCHS, EARLY_STOP_PATIENCE,
+    create_idx_to_label_mapping
+)
+from dataset import create_data_loaders
+from model import create_model, count_parameters
+
+
+# ============================================================
+# EarlyStopping Sınıfı
+# ============================================================
+class EarlyStopping:
+    """
+    Validation loss belirli sayıda epoch boyunca iyileşmezse
+    eğitimi erken durdurur. Overfitting'i önler.
+
+    Args:
+        patience: Kaç epoch iyileşme bekleneceği
+        min_delta: Minimum iyileşme miktarı
+    """
+
+    def __init__(self, patience=5, min_delta=0.001):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.counter = 0
+        self.best_loss = None
+        self.should_stop = False
+
+    def __call__(self, val_loss):
+        if self.best_loss is None:
+            self.best_loss = val_loss
+        elif val_loss < self.best_loss - self.min_delta:
+            self.best_loss = val_loss
+            self.counter = 0
+        else:
+            self.counter += 1
+            if self.counter >= self.patience:
+                self.should_stop = True
+                print(f"\n  EarlyStopping: {self.patience} epoch boyunca iyileşme olmadı.")
+
+        return self.should_stop
+
+
+# ============================================================
+# Tek Epoch Eğitim
+# ============================================================
+def train_one_epoch(model, train_loader, criterion, optimizer, device):
+    """Tek bir epoch eğitim yapar, loss ve accuracy döndürür"""
+    model.train()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+    num_batches = len(train_loader)
+
+    for batch_idx, (images, labels) in enumerate(train_loader, 1):
+        images, labels = images.to(device), labels.to(device)
+
+        # Forward pass
+        optimizer.zero_grad()
+        outputs = model(images)
+        loss = criterion(outputs, labels)
+
+        # Backward pass
+        loss.backward()
+        optimizer.step()
+
+        # İstatistikler
+        running_loss += loss.item() * images.size(0)
+        _, predicted = outputs.max(1)
+        total += labels.size(0)
+        correct += predicted.eq(labels).sum().item()
+
+        # Her 10 batch'te veya son batch'te ilerleme yazdır
+        if batch_idx % 10 == 0 or batch_idx == num_batches:
+            avg_loss = running_loss / total
+            avg_acc = correct / total
+            pct = 100.0 * batch_idx / num_batches
+            print(f"    [Train] Batch {batch_idx}/{num_batches} ({pct:.0f}%) | Loss: {avg_loss:.4f} | Acc: {avg_acc:.2%}", flush=True)
+
+    epoch_loss = running_loss / total
+    epoch_acc = correct / total
+    return epoch_loss, epoch_acc
+
+
+# ============================================================
+# Validation Değerlendirme
+# ============================================================
+def validate(model, val_loader, criterion, device):
+    """Validation seti üzerinde değerlendirme yapar"""
+    model.eval()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+    num_batches = len(val_loader)
+
+    with torch.no_grad():
+        for batch_idx, (images, labels) in enumerate(val_loader, 1):
+            images, labels = images.to(device), labels.to(device)
+
+            outputs = model(images)
+            loss = criterion(outputs, labels)
+
+            running_loss += loss.item() * images.size(0)
+            _, predicted = outputs.max(1)
+            total += labels.size(0)
+            correct += predicted.eq(labels).sum().item()
+
+            if batch_idx % 10 == 0 or batch_idx == num_batches:
+                avg_loss = running_loss / total
+                avg_acc = correct / total
+                pct = 100.0 * batch_idx / num_batches
+                print(f"    [Val]   Batch {batch_idx}/{num_batches} ({pct:.0f}%) | Loss: {avg_loss:.4f} | Acc: {avg_acc:.2%}", flush=True)
+
+    epoch_loss = running_loss / total
+    epoch_acc = correct / total
+    return epoch_loss, epoch_acc
+
+
+# ============================================================
+# Ana Eğitim Fonksiyonu
+# ============================================================
+def train(dataset_dir=None, num_epochs=None, learning_rate=None, batch_size=None):
+    """
+    Ana eğitim fonksiyonu. Modeli eğitir ve en iyi halini kaydeder.
+
+    Args:
+        dataset_dir: Veri seti klasör yolu
+        num_epochs: Epoch sayısı
+        learning_rate: Öğrenme oranı
+        batch_size: Batch boyutu
+    """
+    if num_epochs is None:
+        num_epochs = NUM_EPOCHS
+    if learning_rate is None:
+        learning_rate = LEARNING_RATE
+
+    print("=" * 60)
+    print("  Araç Gövde Tipi Sınıflandırma - Model Eğitimi")
+    print("=" * 60)
+
+    device = get_device()
+
+    print("\n  Veri seti yükleniyor...")
+    train_loader, val_loader, class_to_idx, class_weights = create_data_loaders(
+        dataset_dir=dataset_dir,
+        batch_size=batch_size
+    )
+
+    print("\n  Model oluşturuluyor...")
+    model = create_model()
+    model = model.to(device)
+    count_parameters(model)
+
+    class_weights = class_weights.to(device)
+    criterion = nn.CrossEntropyLoss(weight=class_weights)
+    print(f"\n  Class weights uygulandı (dengesiz veri dengesi)")
+
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min', factor=0.5, patience=3
+    )
+
+    early_stopping = EarlyStopping(patience=EARLY_STOP_PATIENCE)
+
+    history = {
+        "train_loss": [],
+        "val_loss": [],
+        "train_acc": [],
+        "val_acc": [],
+        "learning_rates": [],
+    }
+
+    best_val_acc = 0.0
+    best_model_state = None
+
+    print(f"\n  Eğitim Parametreleri:")
+    print(f"   Epochs:      {num_epochs}")
+    print(f"   LR:          {learning_rate}")
+    print(f"   Batch Size:  {train_loader.batch_size}")
+    print(f"   Optimizer:   Adam")
+    print(f"   Loss:        CrossEntropyLoss")
+    print(f"   EarlyStopping Patience: {EARLY_STOP_PATIENCE}")
+
+    print(f"\n{'Epoch':>6} | {'Train Loss':>11} | {'Val Loss':>10} | {'Train Acc':>10} | {'Val Acc':>9} | {'LR':>10}")
+    print("-" * 75)
+
+    start_time = time.time()
+
+    for epoch in range(1, num_epochs + 1):
+        epoch_start = time.time()
+        print(f"\n--- Epoch {epoch}/{num_epochs} basliyor ---", flush=True)
+
+        train_loss, train_acc = train_one_epoch(
+            model, train_loader, criterion, optimizer, device
+        )
+
+        val_loss, val_acc = validate(model, val_loader, criterion, device)
+
+        current_lr = optimizer.param_groups[0]['lr']
+        old_lr = current_lr
+
+        history["train_loss"].append(train_loss)
+        history["val_loss"].append(val_loss)
+        history["train_acc"].append(train_acc)
+        history["val_acc"].append(val_acc)
+        history["learning_rates"].append(current_lr)
+
+        epoch_time = time.time() - epoch_start
+        elapsed_total = time.time() - start_time
+        remaining_epochs = num_epochs - epoch
+        eta = epoch_time * remaining_epochs
+        marker = ""
+
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            best_model_state = copy.deepcopy(model.state_dict())
+            marker = " * (BEST)"
+
+        print(
+            f"{epoch:>6d} | {train_loss:>11.4f} | {val_loss:>10.4f} | "
+            f"{train_acc:>9.2%} | {val_acc:>8.2%} | {current_lr:>10.6f}{marker}",
+            flush=True
+        )
+        print(
+            f"    >> Epoch suresi: {epoch_time:.1f}s | "
+            f"Toplam: {elapsed_total:.0f}s | "
+            f"Tahmini kalan: {eta:.0f}s ({eta/60:.1f} dk) | "
+            f"EarlyStopping: {early_stopping.counter}/{early_stopping.patience}",
+            flush=True
+        )
+
+        scheduler.step(val_loss)
+        new_lr = optimizer.param_groups[0]['lr']
+        if new_lr != old_lr:
+            print(f"    >> LR degisti: {old_lr:.6f} -> {new_lr:.6f}", flush=True)
+
+        if early_stopping(val_loss):
+            print(f"\n  Egitim epoch {epoch}'de durduruldu.", flush=True)
+            break
+
+    total_time = time.time() - start_time
+    print(f"\n  Toplam eğitim süresi: {total_time:.1f} saniye")
+    print(f"  En iyi validation accuracy: {best_val_acc:.2%}")
+
+    model_path = get_model_path()
+    output_dir = get_output_dir()
+
+    idx_to_label = create_idx_to_label_mapping(class_to_idx)
+
+    save_dict = {
+        "model_state_dict": best_model_state,
+        "class_to_idx": class_to_idx,
+        "idx_to_label": idx_to_label,
+        "best_val_acc": best_val_acc,
+        "num_classes": len(class_to_idx),
+    }
+
+    torch.save(save_dict, model_path)
+
+    from utils import get_model_size_mb
+    model_size = get_model_size_mb(model_path)
+    print(f"\n  Model kaydedildi: {model_path}")
+    print(f"  Model boyutu: {model_size:.1f} MB")
+
+    if model_size > 95:
+        print("  [!] UYARI: Model boyutu 95 MB'yi asiyor!")
+    else:
+        print(f"  [OK] Model boyutu sinirin altinda (95 MB)")
+
+    history_path = os.path.join(output_dir, "training_history.json")
+    with open(history_path, "w") as f:
+        json.dump(history, f, indent=2)
+    print(f"  Eğitim geçmişi kaydedildi: {history_path}")
+
+    return history, class_to_idx
+
+
+if __name__ == "__main__":
+    train()
+
+
+################################################################################
+# DOSYA: src/evaluate.py
+################################################################################
+
+"""
+evaluate.py - Model Değerlendirme, Metrikler ve Grafikler
+
+Bu script şunları üretir:
+1. Training & Validation Loss grafiği
+2. Training & Validation Accuracy grafiği
+3. 8x8 Normalized Confusion Matrix (heatmap)
+4. Classification Report (accuracy, precision, recall, F1-score)
+
+Kullanım:
+    python src/evaluate.py
+"""
+
+import os
+import sys
+import json
+import torch
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    accuracy_score,
+    f1_score
+)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from utils import (
+    get_device, get_model_path, get_output_dir,
+    FOLDER_NAMES, FOLDER_TO_LABEL, create_idx_to_label_mapping,
+    IMG_SIZE, IMAGENET_MEAN, IMAGENET_STD, NUM_CLASSES
+)
+from dataset import create_data_loaders
+from model import create_model
+
+
+def plot_training_curves(history, output_dir):
+    """Training & Validation Loss ve Accuracy grafiklerini çizer."""
+    epochs = range(1, len(history["train_loss"]) + 1)
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.plot(epochs, history["train_loss"], 'b-o', label='Training Loss', markersize=4)
+    ax.plot(epochs, history["val_loss"], 'r-o', label='Validation Loss', markersize=4)
+    ax.set_title('Training & Validation Loss', fontsize=16, fontweight='bold')
+    ax.set_xlabel('Epoch', fontsize=12)
+    ax.set_ylabel('Loss', fontsize=12)
+    ax.legend(fontsize=12)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+
+    loss_path = os.path.join(output_dir, "loss_curve.png")
+    fig.savefig(loss_path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    print(f"  Loss grafiği kaydedildi: {loss_path}")
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    train_acc_pct = [a * 100 for a in history["train_acc"]]
+    val_acc_pct = [a * 100 for a in history["val_acc"]]
+
+    ax.plot(epochs, train_acc_pct, 'b-o', label='Training Accuracy', markersize=4)
+    ax.plot(epochs, val_acc_pct, 'r-o', label='Validation Accuracy', markersize=4)
+    ax.set_title('Training & Validation Accuracy', fontsize=16, fontweight='bold')
+    ax.set_xlabel('Epoch', fontsize=12)
+    ax.set_ylabel('Accuracy (%)', fontsize=12)
+    ax.legend(fontsize=12)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+
+    acc_path = os.path.join(output_dir, "accuracy_curve.png")
+    fig.savefig(acc_path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    print(f"  Accuracy grafiği kaydedildi: {acc_path}")
+
+
+def plot_confusion_matrix(y_true, y_pred, class_names, output_dir):
+    """8x8 Normalized Confusion Matrix çizer (heatmap)."""
+    cm = confusion_matrix(y_true, y_pred)
+    cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
+
+    fig, ax = plt.subplots(figsize=(12, 10))
+
+    sns.heatmap(
+        cm_normalized,
+        annot=True,
+        fmt='.2f',
+        cmap='Blues',
+        xticklabels=class_names,
+        yticklabels=class_names,
+        ax=ax,
+        vmin=0,
+        vmax=1,
+        linewidths=0.5
+    )
+
+    ax.set_title('Normalized Confusion Matrix', fontsize=16, fontweight='bold')
+    ax.set_xlabel('Tahmin Edilen Sınıf', fontsize=12)
+    ax.set_ylabel('Gerçek Sınıf', fontsize=12)
+    plt.xticks(rotation=45, ha='right')
+    plt.yticks(rotation=0)
+    plt.tight_layout()
+
+    cm_path = os.path.join(output_dir, "confusion_matrix.png")
+    fig.savefig(cm_path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    print(f"  Confusion matrix kaydedildi: {cm_path}")
+
+
+def evaluate(dataset_dir=None):
+    """Kaydedilmiş modeli yükleyerek validation seti üzerinde tüm metrikleri hesaplar."""
+    print("=" * 60)
+    print("  Model Değerlendirme")
+    print("=" * 60)
+
+    device = get_device()
+    output_dir = get_output_dir()
+    model_path = get_model_path()
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Model dosyası bulunamadı: {model_path}")
+
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+    class_to_idx = checkpoint["class_to_idx"]
+    idx_to_label = checkpoint["idx_to_label"]
+
+    model = create_model(pretrained=False)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model = model.to(device)
+    model.eval()
+
+    print(f"  Model yüklendi: {model_path}")
+    print(f"  Kayıtlı val accuracy: {checkpoint.get('best_val_acc', 'N/A'):.2%}")
+
+    _, val_loader, _, _ = create_data_loaders(dataset_dir=dataset_dir)
+
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for images, labels in val_loader:
+            images = images.to(device)
+            outputs = model(images)
+            _, predicted = outputs.max(1)
+
+            all_preds.extend(predicted.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
+
+    all_preds = np.array(all_preds)
+    all_labels = np.array(all_labels)
+
+    idx_to_class = {v: k for k, v in class_to_idx.items()}
+    class_names = [idx_to_class[i] for i in sorted(idx_to_class.keys())]
+
+    report = classification_report(
+        all_labels, all_preds,
+        target_names=class_names,
+        zero_division=0
+    )
+
+    print(f"\n  Classification Report:\n")
+    print(report)
+
+    report_path = os.path.join(output_dir, "classification_report.txt")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write("Classification Report\n")
+        f.write("=" * 60 + "\n\n")
+        f.write(report)
+        f.write(f"\nOverall Accuracy: {accuracy_score(all_labels, all_preds):.4f}\n")
+        f.write(f"Macro F1-Score: {f1_score(all_labels, all_preds, average='macro', zero_division=0):.4f}\n")
+        f.write(f"Weighted F1-Score: {f1_score(all_labels, all_preds, average='weighted', zero_division=0):.4f}\n")
+    print(f"  Rapor kaydedildi: {report_path}")
+
+    history_path = os.path.join(output_dir, "training_history.json")
+    if os.path.exists(history_path):
+        with open(history_path, "r") as f:
+            history = json.load(f)
+        plot_training_curves(history, output_dir)
+    else:
+        print("  [!] training_history.json bulunamadi, egitim grafikleri atlaniyor.")
+
+    plot_confusion_matrix(all_labels, all_preds, class_names, output_dir)
+
+    acc = accuracy_score(all_labels, all_preds)
+    f1_macro = f1_score(all_labels, all_preds, average='macro', zero_division=0)
+    f1_weighted = f1_score(all_labels, all_preds, average='weighted', zero_division=0)
+
+    print(f"\n  Sonuç Özeti:")
+    print(f"   Accuracy:         {acc:.4f} ({acc:.2%})")
+    print(f"   F1-Score (macro): {f1_macro:.4f}")
+    print(f"   F1-Score (weighted): {f1_weighted:.4f}")
+
+    return {
+        "accuracy": acc,
+        "f1_macro": f1_macro,
+        "f1_weighted": f1_weighted,
+    }
+
+
+if __name__ == "__main__":
+    evaluate()
+
+
+################################################################################
+# DOSYA: src/predict.py
+################################################################################
+
+"""
+predict.py - Tek Görsel Tahmin Fonksiyonu
+
+Bu modül hem Streamlit arayüzü hem de PredictionScript tarafından
+kullanılabilecek ortak tahmin fonksiyonlarını içerir.
+
+Kullanım:
+    python src/predict.py --image path/to/car.jpg
+"""
+
+import os
+import sys
+import time
+import torch
+import torch.nn.functional as F
+from torchvision import transforms
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from utils import (
+    get_device, get_model_path,
+    IMG_SIZE, IMAGENET_MEAN, IMAGENET_STD,
+    FOLDER_NAMES, FOLDER_TO_LABEL, LABEL_TO_FOLDER, CLASS_NAMES_TR
+)
+from model import create_model
+
+
+def get_inference_transforms():
+    """Tahmin için transform pipeline (augmentation yok)"""
+    return transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.CenterCrop(IMG_SIZE),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ])
+
+
+def load_model(model_path=None, device=None):
+    """
+    Kaydedilmiş modeli yükler.
+
+    Returns:
+        model: Yüklenmiş model (eval modunda)
+        idx_to_label: Model çıktı indeksi → proje etiketi (1-8)
+        class_to_idx: Sınıf adı → model indeksi
+        device: Kullanılan cihaz
+    """
+    if model_path is None:
+        model_path = get_model_path()
+    if device is None:
+        device = get_device()
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Model dosyası bulunamadı: {model_path}")
+
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+
+    model = create_model(pretrained=False)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model = model.to(device)
+    model.eval()
+
+    idx_to_label = checkpoint["idx_to_label"]
+    class_to_idx = checkpoint["class_to_idx"]
+
+    return model, idx_to_label, class_to_idx, device
+
+
+def predict_single(image_path, model=None, idx_to_label=None, device=None):
+    """
+    Tek bir görsel dosyasını sınıflandırır.
+
+    Returns:
+        dict: {
+            "predicted_label": 3,
+            "predicted_class": "STATION_WAGON",
+            "predicted_class_tr": "STATION WAGON",
+            "confidence": 0.92,
+            "probabilities": {...},
+            "inference_time": 0.15,
+        }
+    """
+    if model is None:
+        model, idx_to_label, _, device = load_model()
+
+    transform = get_inference_transforms()
+    image = Image.open(image_path).convert("RGB")
+    input_tensor = transform(image).unsqueeze(0).to(device)
+
+    start_time = time.time()
+
+    with torch.no_grad():
+        outputs = model(input_tensor)
+        probabilities = F.softmax(outputs, dim=1)[0]
+
+    inference_time = time.time() - start_time
+
+    confidence, predicted_idx = torch.max(probabilities, 0)
+    predicted_idx = predicted_idx.item()
+    confidence = confidence.item()
+
+    predicted_label = idx_to_label[predicted_idx]
+    predicted_class = LABEL_TO_FOLDER[predicted_label]
+    predicted_class_tr = CLASS_NAMES_TR[predicted_label]
+
+    all_probs = {}
+    for idx, prob in enumerate(probabilities):
+        label = idx_to_label[idx]
+        class_name = LABEL_TO_FOLDER[label]
+        all_probs[class_name] = prob.item()
+
+    return {
+        "predicted_label": predicted_label,
+        "predicted_class": predicted_class,
+        "predicted_class_tr": predicted_class_tr,
+        "confidence": confidence,
+        "probabilities": all_probs,
+        "inference_time": inference_time,
+    }
+
+
+def predict_from_pil(pil_image, model, idx_to_label, device):
+    """PIL Image nesnesinden tahmin yapar (Streamlit için)."""
+    transform = get_inference_transforms()
+    input_tensor = transform(pil_image).unsqueeze(0).to(device)
+
+    start_time = time.time()
+
+    with torch.no_grad():
+        outputs = model(input_tensor)
+        probabilities = F.softmax(outputs, dim=1)[0]
+
+    inference_time = time.time() - start_time
+
+    confidence, predicted_idx = torch.max(probabilities, 0)
+    predicted_idx = predicted_idx.item()
+    confidence = confidence.item()
+
+    predicted_label = idx_to_label[predicted_idx]
+    predicted_class = LABEL_TO_FOLDER[predicted_label]
+    predicted_class_tr = CLASS_NAMES_TR[predicted_label]
+
+    all_probs = {}
+    for idx, prob in enumerate(probabilities):
+        label = idx_to_label[idx]
+        class_name = LABEL_TO_FOLDER[label]
+        all_probs[class_name] = prob.item()
+
+    return {
+        "predicted_label": predicted_label,
+        "predicted_class": predicted_class,
+        "predicted_class_tr": predicted_class_tr,
+        "confidence": confidence,
+        "probabilities": all_probs,
+        "inference_time": inference_time,
+    }
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Araç görseli sınıflandırma")
+    parser.add_argument("--image", type=str, required=True, help="Görsel dosya yolu")
+    args = parser.parse_args()
+
+    result = predict_single(args.image)
+
+    print(f"\n  Tahmin Sonucu:")
+    print(f"   Sınıf:   {result['predicted_class_tr']}")
+    print(f"   Etiket:  {result['predicted_label']}")
+    print(f"   Güven:   {result['confidence']:.2%}")
+    print(f"   Süre:    {result['inference_time']:.3f} saniye")
+
+    print(f"\n  Tüm Olasılıklar:")
+    for cls, prob in sorted(result['probabilities'].items(), key=lambda x: -x[1]):
+        bar = "#" * int(prob * 40)
+        print(f"   {cls:20s}: {prob:.4f} {bar}")
+
+
+################################################################################
+# DOSYA: app/streamlit_app.py
+################################################################################
+
+"""
+streamlit_app.py - Araç Gövde Tipi Sınıflandırma Web Arayüzü
+
+Kullanım:
+    streamlit run app/streamlit_app.py
+"""
+
+import os
+import sys
+import time
+import streamlit as st
+import pandas as pd
+import matplotlib.pyplot as plt
+from PIL import Image
+
+app_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(app_dir)
+src_dir = os.path.join(project_root, "src")
+sys.path.insert(0, src_dir)
+
+from predict import load_model, predict_from_pil
+from utils import CLASS_NAMES_TR, FOLDER_TO_LABEL, get_model_path
+
+st.set_page_config(
+    page_title="Araç Gövde Tipi Sınıflandırma",
+    page_icon="🚗",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+st.markdown("""
+<style>
+    .stApp {
+        background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+    }
+    .main-title {
+        text-align: center;
+        background: linear-gradient(90deg, #00d2ff, #3a7bd5);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        font-size: 2.8rem;
+        font-weight: 800;
+        margin-bottom: 0.5rem;
+    }
+    .sub-title {
+        text-align: center;
+        color: #a0a0c0;
+        font-size: 1.1rem;
+        margin-bottom: 2rem;
+    }
+    .result-card {
+        background: linear-gradient(135deg, #1a1a2e, #16213e);
+        border: 1px solid rgba(0, 210, 255, 0.3);
+        border-radius: 16px;
+        padding: 2rem;
+        text-align: center;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+    }
+    .predicted-class {
+        font-size: 2.2rem;
+        font-weight: 800;
+        color: #00d2ff;
+        margin: 0.5rem 0;
+    }
+    .confidence-score {
+        font-size: 1.4rem;
+        color: #4ade80;
+        font-weight: 600;
+    }
+    .inference-time {
+        font-size: 0.9rem;
+        color: #888;
+        margin-top: 0.5rem;
+    }
+    .upload-area {
+        border: 2px dashed rgba(0, 210, 255, 0.4);
+        border-radius: 16px;
+        padding: 2rem;
+        text-align: center;
+        background: rgba(255, 255, 255, 0.03);
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+@st.cache_resource
+def load_cached_model():
+    """Modeli cache'leyerek yükler (her seferinde yeniden yüklenmez)"""
+    try:
+        model, idx_to_label, class_to_idx, device = load_model()
+        return model, idx_to_label, class_to_idx, device, None
+    except FileNotFoundError as e:
+        return None, None, None, None, str(e)
+
+
+def main():
+    st.markdown('<h1 class="main-title">🚗 Araç Gövde Tipi Sınıflandırma</h1>', unsafe_allow_html=True)
+    st.markdown('<p class="sub-title">EfficientNet-B0 ile 8 farklı araç gövde tipini sınıflandırın</p>', unsafe_allow_html=True)
+
+    model, idx_to_label, class_to_idx, device, error = load_cached_model()
+
+    if error:
+        st.error(f"⚠️ Model yüklenemedi: {error}")
+        st.info("Lütfen önce modeli eğitin: `python src/train.py`")
+        return
+
+    st.success("✅ Model yüklendi ve hazır!")
+
+    st.markdown("---")
+    st.markdown("### 📤 Görsel Yükleyin")
+
+    uploaded_file = st.file_uploader(
+        "Bir araç görseli seçin veya sürükleyip bırakın",
+        type=["jpg", "jpeg", "png", "bmp", "webp"],
+        help="Desteklenen formatlar: JPG, PNG, BMP, WEBP"
+    )
+
+    if uploaded_file is not None:
+        image = Image.open(uploaded_file).convert("RGB")
+
+        col1, col2 = st.columns([1, 1], gap="large")
+
+        with col1:
+            st.markdown("### 🖼️ Yüklenen Görsel")
+            st.image(image, caption=uploaded_file.name, use_container_width=True)
+
+        with col2:
+            st.markdown("### 🎯 Tahmin Sonucu")
+
+            if st.button("🔍 Tahmin Yap", use_container_width=True, type="primary"):
+                with st.spinner("Tahmin yapılıyor..."):
+                    result = predict_from_pil(image, model, idx_to_label, device)
+
+                st.markdown(f"""
+                <div class="result-card">
+                    <div style="color: #a0a0c0; font-size: 1rem;">Tahmin Edilen Sınıf</div>
+                    <div class="predicted-class">{result['predicted_class_tr']}</div>
+                    <div class="confidence-score">Güven: {result['confidence']:.1%}</div>
+                    <div class="inference-time">Tahmin süresi: {result['inference_time']:.3f} saniye</div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                st.markdown("### 📊 Sınıf Olasılık Dağılımı")
+
+                prob_data = []
+                for class_name, prob in result['probabilities'].items():
+                    label_num = FOLDER_TO_LABEL[class_name]
+                    display_name = CLASS_NAMES_TR[label_num]
+                    prob_data.append({
+                        "Sınıf": display_name,
+                        "Olasılık": prob,
+                        "Yüzde": f"{prob:.1%}"
+                    })
+
+                prob_data.sort(key=lambda x: x["Olasılık"], reverse=True)
+
+                fig, ax = plt.subplots(figsize=(8, 5))
+                fig.patch.set_facecolor('#0e1117')
+                ax.set_facecolor('#0e1117')
+
+                classes = [d["Sınıf"] for d in prob_data]
+                probs = [d["Olasılık"] for d in prob_data]
+                colors = ['#00d2ff' if p == max(probs) else '#3a7bd5' for p in probs]
+
+                bars = ax.barh(classes[::-1], probs[::-1], color=colors[::-1], height=0.6)
+                ax.set_xlim(0, 1)
+                ax.set_xlabel('Olasılık', color='white', fontsize=11)
+                ax.tick_params(colors='white', labelsize=10)
+                ax.spines['top'].set_visible(False)
+                ax.spines['right'].set_visible(False)
+                ax.spines['bottom'].set_color('#333')
+                ax.spines['left'].set_color('#333')
+
+                for bar, prob in zip(bars, probs[::-1]):
+                    ax.text(bar.get_width() + 0.02, bar.get_y() + bar.get_height()/2,
+                            f'{prob:.1%}', va='center', color='white', fontsize=10)
+
+                plt.tight_layout()
+                st.pyplot(fig)
+                plt.close(fig)
+
+                st.session_state['last_result'] = result
+
+    else:
+        st.markdown("""
+        <div class="upload-area">
+            <h3 style="color: #a0a0c0;">📁 Buraya bir araç görseli yükleyin</h3>
+            <p style="color: #666;">Desteklenen formatlar: JPG, PNG, BMP, WEBP</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with st.sidebar:
+        st.markdown("### 📋 Sınıflar")
+        for num, name in CLASS_NAMES_TR.items():
+            st.markdown(f"**{num}.** {name}")
+
+        st.markdown("---")
+        st.markdown("### ℹ️ Model Bilgileri")
+        st.markdown("- **Model:** EfficientNet-B0")
+        st.markdown("- **Framework:** PyTorch")
+        st.markdown(f"- **Sınıf Sayısı:** {len(CLASS_NAMES_TR)}")
+        st.markdown(f"- **Giriş Boyutu:** 224×224")
+
+
+if __name__ == "__main__":
+    main()
+
+
+################################################################################
+# DOSYA: PredictionScript.txt
+################################################################################
+
+# ARAÇ GÖVDE TİPİ SINIFLANDIRMA - TAHMİN SCRİPTİ
+# Bu script Google Colab ortamında çalıştırılmak üzere hazırlanmıştır.
+# Gerekli kütüphaneler:
+# !pip install torch torchvision Pillow
+
+import os
+import torch
+import torch.nn.functional as F
+from torchvision import transforms, models
+from PIL import Image
+import torch.nn as nn
+
+def build_model():
+    """EfficientNet-B0 modelini 8 sınıf için oluşturur"""
+    model = models.efficientnet_b0(weights=None)
+    in_features = model.classifier[1].in_features
+    model.classifier = nn.Sequential(
+        nn.Dropout(p=0.3),
+        nn.Linear(in_features, 8)
+    )
+    return model
+
+inference_transform = transforms.Compose([
+    transforms.Resize((256, 256)),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize(
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225]
+    ),
+])
+
+def Predict(file_path):
+    script_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in dir() else '/content'
+    model_path = os.path.join(script_dir, "best_model.pth")
+
+    if not os.path.exists(model_path):
+        model_path = "/content/best_model.pth"
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+    model = build_model()
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model = model.to(device)
+    model.eval()
+
+    idx_to_label = checkpoint["idx_to_label"]
+
+    image_names = []
+    preds = []
+
+    if os.path.isdir(file_path):
+        for root, dirs, files in os.walk(file_path):
+            for file_name in sorted(files):
+                ext = file_name.lower().split('.')[-1]
+                if ext not in ['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff']:
+                    continue
+
+                img_path = os.path.join(root, file_name)
+
+                try:
+                    img = Image.open(img_path).convert("RGB")
+                    input_tensor = inference_transform(img).unsqueeze(0).to(device)
+
+                    with torch.no_grad():
+                        outputs = model(input_tensor)
+                        _, predicted_idx = torch.max(outputs, 1)
+                        predicted_idx = predicted_idx.item()
+
+                    project_label = idx_to_label[predicted_idx]
+
+                    image_names.append(file_name)
+                    preds.append(project_label)
+
+                except Exception as e:
+                    print(f"Hata ({file_name}): {e}")
+                    continue
+
+    output_path = os.path.join(script_dir, "Preds.txt")
+    f = open(output_path, "w", encoding="utf-8")
+
+    for i in range(len(preds)):
+        line = (
+            f"{image_names[i]} | Pred: {preds[i]} "
+        )
+        print(line)
+        f.write(line + "\n")
+
+    f.close()
+
+    print(f"\nToplam {len(preds)} görsel tahmin edildi.")
+    print(f"Sonuçlar {output_path} dosyasına kaydedildi.")
+
+
+================================================================================
+# SONUÇ METRİKLERİ
+================================================================================
+
+Model: EfficientNet-B0 (Transfer Learning, ImageNet pretrained)
+Validation Accuracy : 87.71%
+Macro F1-Score      : 0.8865
+Weighted F1-Score   : 0.8778
+
+Sınıf Bazlı F1-Score:
+  HATCHBACK     : 0.77
+  MICRO         : 0.98
+  OPEN_WHEEL    : 0.99
+  PICK_UP       : 0.97
+  SEDAN         : 0.80
+  STATION_WAGON : 0.77
+  SUV           : 0.87
+  VAN           : 0.95
+
+================================================================================

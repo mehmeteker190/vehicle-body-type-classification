@@ -1,0 +1,30 @@
+# Büyük dosyalar - GitHub sınırlarını aşıyor
+dataset/
+*.zip
+outputs/best_model.pth
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# LaTeX geçici dosyalar
+*.aux
+*.log
+*.out
+*.synctex.gz
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store

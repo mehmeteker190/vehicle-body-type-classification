@@ -1,0 +1,21 @@
+Classification Report
+============================================================
+
+               precision    recall  f1-score   support
+
+    HATCHBACK       0.81      0.90      0.85        96
+        MICRO       0.93      0.95      0.94        98
+   OPEN_WHEEL       0.99      1.00      1.00       114
+      PICK_UP       0.90      0.98      0.94       106
+        SEDAN       0.80      0.82      0.81        98
+STATION_WAGON       0.93      0.78      0.85       135
+          SUV       0.91      0.86      0.89       118
+          VAN       0.89      0.93      0.91        95
+
+     accuracy                           0.90       860
+    macro avg       0.90      0.90      0.90       860
+ weighted avg       0.90      0.90      0.90       860
+
+Overall Accuracy: 0.8977
+Macro F1-Score: 0.8971
+Weighted F1-Score: 0.8970

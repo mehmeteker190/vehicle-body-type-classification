@@ -1,0 +1,438 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[turkish]{babel}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{red},
+  breaklines=true,
+  frame=single,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  tabsize=2,
+  showstringspaces=false
+}
+
+\begin{document}
+\shorthandoff{=}
+
+\title{EfficientNet-B0 Transfer Learning ile Araç Gövde Tipi Sınıflandırma}
+
+\author{\IEEEauthorblockN{Mehmet Akif Şahan}
+\IEEEauthorblockA{Öğrenci No: 230201114\\
+Kocaeli Üniversitesi\\
+Bilgisayar Mühendisliği Bölümü\\
+Kocaeli, Türkiye}}
+
+\maketitle
+
+\begin{abstract}
+Bu çalışmada, EfficientNet-B0 mimarisi ve transfer learning yöntemi kullanılarak 8 farklı araç gövde tipinin (SUV, Van, Station Wagon, Micro, Açık Tekerlekli, Sedan, Hatchback, Pick Up) görsel sınıflandırması gerçekleştirilmiştir. Kaggle, Roboflow ve Google Görseller kaynaklarından toplanan yaklaşık 4.300 görsellik özelleştirilmiş bir veri seti oluşturulmuş, veri artırma (data augmentation) ve sınıf ağırlıklandırma (class weighting) teknikleri uygulanmıştır. ImageNet üzerinde önceden eğitilmiş EfficientNet-B0 modelinin son sınıflandırma katmanı değiştirilerek fine-tuning yapılmıştır. Model, \%80/\%20 eğitim-doğrulama ayrımı üzerinde 26 epoch boyunca eğitilmiş olup doğrulama setinde \%89,77 genel doğruluk, 0,8971 Macro F1-Skor ve 0,8970 Weighted F1-Skor değerlerine ulaşmıştır. Eğitilen model 15,6 MB boyutuyla 95 MB sınırının çok altında kalmıştır. Ayrıca Streamlit çerçevesi ile kullanıcı dostu bir web arayüzü geliştirilmiş; görsel yükleme, canlı tahmin, güven skoru ve olasılık dağılımı görselleştirmesi sağlanmıştır.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Derin öğrenme, transfer learning, EfficientNet, araç sınıflandırma, görüntü sınıflandırma, CNN, PyTorch, Streamlit
+\end{IEEEkeywords}
+
+%% ===================================================================
+\section{Giriş}
+%% ===================================================================
+
+Araç gövde tipi sınıflandırma, akıllı ulaşım sistemleri, trafik yönetimi, otomatik park sistemleri ve sigorta sektörü gibi birçok alanda pratik uygulama alanına sahip bir bilgisayarla görme problemidir. Farklı gövde tiplerinin (sedan, SUV, hatchback vb.) otomatik olarak ayırt edilmesi; trafik akış analizi, araç sayımı ve otonom sürüş sistemlerinde önemli bir alt görev olarak değerlendirilmektedir.
+
+Geleneksel makine öğrenmesi yaklaşımlarında el ile çıkarılan öznitelikler (HOG, SIFT) ve SVM gibi sınıflandırıcılar kullanılmaktaydı~\cite{felzenszwalb2010}. Ancak derin öğrenme devriminden sonra evrişimli sinir ağları (CNN) bu alanda baskın yöntem haline gelmiştir~\cite{lecun2015}. Özellikle ImageNet~\cite{deng2009} gibi büyük ölçekli veri setleri üzerinde eğitilmiş modellerin transfer learning ile küçük veri setlerine uyarlanması, sınırlı veri koşullarında dahi yüksek doğruluk elde edilmesini mümkün kılmıştır~\cite{tan2019efficientnet}.
+
+Bu projede, EfficientNet-B0~\cite{tan2019efficientnet} mimarisi temel alınarak 8 farklı araç gövde tipini sınıflandıran bir derin öğrenme sistemi geliştirilmiştir. Projenin temel hedefleri şunlardır: (1) çeşitli açık kaynaklardan dengeli ve genelleyici bir veri seti oluşturmak, (2) transfer learning ile yüksek doğrulukta bir sınıflandırma modeli eğitmek, (3) modelin performansını kapsamlı metriklerle değerlendirmek ve (4) eğitilen modeli kullanıcı dostu bir web arayüzüne entegre ederek canlı tahmin yapabilir hale getirmek.
+
+%% ===================================================================
+\section{Veri Seti}
+%% ===================================================================
+
+\subsection{Veri Toplama ve Kaynaklar}
+
+Proje kapsamında özelleştirilmiş bir veri seti oluşturulmuştur. Görseller üç farklı kaynaktan toplanmıştır:
+
+\begin{itemize}
+  \item \textbf{Kaggle:} Cars Body Type Cropped~\cite{kaggle_cars} ve Stanford Car Body Type Data~\cite{kaggle_stanford} veri setlerinden seçilmiş görseller referans olarak kullanılmıştır.
+  \item \textbf{Roboflow:} Araç gövde tipi ile ilgili açık veri setlerinden ek görseller temin edilmiştir.
+  \item \textbf{Google Görseller:} Sınıf dengesini sağlamak ve çeşitliliği artırmak amacıyla farklı açı, ışık koşulu ve arka plan içeren görseller manuel olarak toplanmıştır.
+\end{itemize}
+
+\subsection{Sınıf Yapısı ve Dağılım}
+
+Toplanan görseller, proje dokümanında belirtilen 8 sınıfa göre klasörlere ayrılmıştır (Tablo~\ref{tab:classes}).
+
+\begin{table}[H]
+\centering
+\caption{Araç gövde tipi sınıfları ve proje etiketleri}
+\label{tab:classes}
+\begin{tabular}{clll}
+\toprule
+\textbf{Etiket} & \textbf{Sınıf Adı} & \textbf{Klasör Adı} & \textbf{Açıklama} \\
+\midrule
+1 & SUV & SUV & Spor amaçlı araçlar \\
+2 & VAN & VAN & Minibüs/panelvan \\
+3 & STATION WAGON & STATION\_WAGON & Uzun bagajlı sedan \\
+4 & MİCRO & MICRO & Mikro/küçük araçlar \\
+5 & AÇIK TEKERLEKLİ & OPEN\_WHEEL & F1/yarış araçları \\
+6 & SEDAN & SEDAN & Klasik sedan \\
+7 & HATCHBACK & HATCHBACK & Beşkapı araçlar \\
+8 & PICK UP & PICK\_UP & Açık kasalı araçlar \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Veri seti toplamda yaklaşık 4.300 görselden oluşmaktadır. \%80/\%20 oranında eğitim ve doğrulama setlerine bölünmüş olup bölme işlemi tekrarlanabilirlik için sabit tohum değeri (\texttt{seed=42}) ile gerçekleştirilmiştir.
+
+\subsection{Sınıf Dengesizliği ve Çözümü}
+
+Farklı kaynaklardan toplanan görseller nedeniyle sınıflar arası hafif dengesizlik gözlemlenmiştir. Bu sorunu çözmek için ters frekans ağırlıklandırma (inverse frequency weighting) yöntemi uygulanmıştır:
+
+\begin{equation}
+w_i = \frac{N_{\text{toplam}}}{C \times N_i}
+\label{eq:class_weights}
+\end{equation}
+
+Burada $N_{\text{toplam}}$ toplam görsel sayısı, $C$ sınıf sayısı (8) ve $N_i$ ilgili sınıftaki görsel sayısıdır. Bu ağırlıklar CrossEntropyLoss fonksiyonuna parametre olarak verilmiş, böylece az temsil edilen sınıflardaki hatalara daha yüksek ceza uygulanmıştır.
+
+%% ===================================================================
+\section{Ön İşleme}
+%% ===================================================================
+
+\subsection{Eğitim Verisi Augmentation Pipeline}
+
+Modelin genelleme kapasitesini artırmak ve overfitting'i azaltmak amacıyla eğitim verisine kapsamlı bir veri artırma (data augmentation) pipeline'ı uygulanmıştır (Tablo~\ref{tab:augmentation}).
+
+\begin{table}[H]
+\centering
+\caption{Eğitim verisi augmentation adımları}
+\label{tab:augmentation}
+\begin{tabular}{lp{5cm}}
+\toprule
+\textbf{Adım} & \textbf{Açıklama} \\
+\midrule
+Resize & 256$\times$256 piksele boyutlandırma \\
+RandomResizedCrop & 224$\times$224 rastgele kırpma (ölçek: 0,8--1,0) \\
+RandomHorizontalFlip & \%50 olasılıkla yatay çevirme \\
+RandomRotation & $\pm$15° rastgele döndürme \\
+ColorJitter & Parlaklık, kontrast, doygunluk ($\pm$0,2) ve renk tonu ($\pm$0,1) değişimi \\
+Normalize & ImageNet ortalaması ve std ile normalizasyon \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Bu augmentation teknikleri sayesinde model; farklı açılar, ışık koşulları, kırpma seviyeleri ve renk varyasyonlarına karşı dayanıklı hale getirilmiştir.
+
+\subsection{Doğrulama/Test Verisi Transform Pipeline}
+
+Doğrulama ve tahmin aşamalarında augmentation uygulanmamış, yalnızca deterministik ön işleme adımları gerçekleştirilmiştir:
+
+\begin{enumerate}
+  \item Resize: 256$\times$256 piksele boyutlandırma
+  \item CenterCrop: Merkezi 224$\times$224 piksellik alan kırpma
+  \item ToTensor: Piksel değerlerini [0, 1] aralığına dönüştürme
+  \item Normalize: ImageNet istatistikleri ile normalizasyon ($\mu = [0,485;\ 0,456;\ 0,406]$, $\sigma = [0,229;\ 0,224;\ 0,225]$)
+\end{enumerate}
+
+Bu pipeline, hocanın paylaştığı PredictionScript.txt dosyasındaki transform adımlarıyla birebir uyumlu olacak şekilde tasarlanmıştır.
+
+%% ===================================================================
+\section{Model Mimarisi}
+%% ===================================================================
+
+\subsection{EfficientNet-B0 ve Transfer Learning}
+
+Model mimarisi olarak Tan ve Le~\cite{tan2019efficientnet} tarafından önerilen EfficientNet-B0 seçilmiştir. Bu tercihinin temel gerekçeleri şunlardır:
+
+\begin{itemize}
+  \item \textbf{Boyut avantajı:} Yaklaşık 4 milyon parametre ve $\sim$20 MB model boyutu ile 95 MB sınırının çok altında kalmaktadır.
+  \item \textbf{Yüksek doğruluk:} ImageNet üzerinde \%77,1 top-1 doğruluk ile benzer boyuttaki modellere göre üstün performans göstermektedir.
+  \item \textbf{Hızlı çıkarım:} Compound scaling yaklaşımı sayesinde derinlik, genişlik ve çözünürlük boyutları dengeli biçimde ölçeklendirilmiştir.
+\end{itemize}
+
+Transfer learning sürecinde ImageNet üzerinde önceden eğitilmiş ağırlıklar yüklenmiş ve modelin son sınıflandırma katmanı 8 araç sınıfına uyacak şekilde değiştirilmiştir:
+
+\begin{lstlisting}[language=Python, caption={Son katman değişikliği}]
+in_features = model.classifier[1].in_features  # 1280
+model.classifier = nn.Sequential(
+    nn.Dropout(p=0.3),
+    nn.Linear(in_features, 8)
+)
+\end{lstlisting}
+
+Orijinal classifier katmanının çıkışı 1.000 sınıftan (ImageNet) 8 sınıfa (araç gövde tipleri) düşürülmüş, overfitting'i önlemek amacıyla \%30 oranında Dropout eklenmiştir.
+
+\subsection{Model Parametreleri}
+
+Modelin toplam parametre sayısı yaklaşık 4 milyon olup fine-tuning sürecinde tüm katmanlar eğitime açılmıştır (Tablo~\ref{tab:model_params}).
+
+\begin{table}[H]
+\centering
+\caption{Model parametre özeti}
+\label{tab:model_params}
+\begin{tabular}{lr}
+\toprule
+\textbf{Özellik} & \textbf{Değer} \\
+\midrule
+Backbone & EfficientNet-B0 \\
+Pretrained & ImageNet (IMAGENET1K\_V1) \\
+Toplam Parametre & $\sim$4.000.000 \\
+Sınıf Sayısı & 8 \\
+Dropout Oranı & 0,3 \\
+Giriş Boyutu & 224$\times$224$\times$3 \\
+Model Dosya Boyutu & 15,6 MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%% ===================================================================
+\section{Eğitim Süreci}
+%% ===================================================================
+
+\subsection{Hiperparametreler}
+
+Eğitim sürecinde kullanılan hiperparametreler Tablo~\ref{tab:hyperparams}'de özetlenmiştir.
+
+\begin{table}[H]
+\centering
+\caption{Eğitim hiperparametreleri}
+\label{tab:hyperparams}
+\begin{tabular}{lr}
+\toprule
+\textbf{Hiperparametre} & \textbf{Değer} \\
+\midrule
+Epoch Sayısı (maksimum) & 30 \\
+Gerçekleşen Epoch & 26 \\
+Batch Size & 32 \\
+Öğrenme Oranı (başlangıç) & 0,0001 \\
+Optimizer & Adam \\
+Loss Fonksiyonu & CrossEntropyLoss (weighted) \\
+EarlyStopping Patience & 10 \\
+LR Scheduler & ReduceLROnPlateau \\
+Scheduler Factor & 0,5 \\
+Scheduler Patience & 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Optimizer ve Scheduler}
+
+Optimizer olarak adaptive learning rate özelliğine sahip Adam~\cite{kingma2014adam} tercih edilmiştir. Öğrenme oranı başlangıçta $10^{-4}$ olarak ayarlanmış, \texttt{ReduceLROnPlateau} scheduler ile validation loss 3 epoch boyunca iyileşmediğinde öğrenme oranı yarıya indirilmiştir. Eğitim boyunca öğrenme oranı şu şekilde değişmiştir:
+
+\begin{itemize}
+  \item Epoch 1--19: $\text{lr} = 1 \times 10^{-4}$
+  \item Epoch 20--23: $\text{lr} = 5 \times 10^{-5}$
+  \item Epoch 24--26: $\text{lr} = 2,5 \times 10^{-5}$
+\end{itemize}
+
+\subsection{EarlyStopping}
+
+Overfitting'i önlemek amacıyla EarlyStopping mekanizması uygulanmıştır. Validation loss 10 epoch boyunca en az $\delta = 0,001$ kadar iyileşmezse eğitim otomatik olarak durdurulmaktadır. Bu projede EarlyStopping 26.\ epoch'ta tetiklenmiş ve eğitim otomatik olarak durdurulmuştur. En iyi model 22.\ epoch'ta elde edilmiştir.
+
+\subsection{En İyi Model Seçimi}
+
+Eğitim süresince her epoch sonunda doğrulama doğruluğu (validation accuracy) kontrol edilmiş, en yüksek doğruluğu veren modelin ağırlıkları (\texttt{deepcopy}) ayrıca saklanmıştır. Eğitim tamamlandığında bu en iyi ağırlıklar, sınıf eşleme bilgileriyle birlikte \texttt{best\_model.pth} dosyasına kaydedilmiştir.
+
+%% ===================================================================
+\section{Sonuçlar}
+%% ===================================================================
+
+\subsection{Genel Performans Metrikleri}
+
+Model, doğrulama seti (860 görsel) üzerinde değerlendirilmiş olup elde edilen genel metrikler Tablo~\ref{tab:metrics}'te sunulmuştur.
+
+\begin{table}[H]
+\centering
+\caption{Genel performans metrikleri}
+\label{tab:metrics}
+\begin{tabular}{lr}
+\toprule
+\textbf{Metrik} & \textbf{Değer} \\
+\midrule
+Overall Accuracy & 0,8977 (\%89,77) \\
+Macro F1-Score & 0,8971 \\
+Weighted F1-Score & 0,8970 \\
+Model Boyutu & 15,6 MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sınıf Bazlı Performans}
+
+Her sınıf için precision, recall ve F1-score değerleri Tablo~\ref{tab:class_metrics}'te verilmiştir.
+
+\begin{table}[H]
+\centering
+\caption{Sınıf bazlı performans metrikleri}
+\label{tab:class_metrics}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Sınıf} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} & \textbf{Support} \\
+\midrule
+HATCHBACK & 0,81 & 0,90 & 0,85 & 96 \\
+MICRO & 0,93 & 0,95 & 0,94 & 98 \\
+OPEN\_WHEEL & 0,99 & 1,00 & 1,00 & 114 \\
+PICK\_UP & 0,90 & 0,98 & 0,94 & 106 \\
+SEDAN & 0,80 & 0,82 & 0,81 & 98 \\
+STATION\_WAGON & 0,93 & 0,78 & 0,85 & 135 \\
+SUV & 0,91 & 0,86 & 0,89 & 118 \\
+VAN & 0,89 & 0,93 & 0,91 & 95 \\
+\midrule
+\textbf{Macro Avg} & \textbf{0,90} & \textbf{0,90} & \textbf{0,90} & 860 \\
+\textbf{Weighted Avg} & \textbf{0,90} & \textbf{0,90} & \textbf{0,90} & 860 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En yüksek performans OPEN\_WHEEL sınıfında (F1: 1,00) gözlemlenmiştir; bu sınıfın görsel olarak diğer araç tiplerinden belirgin şekilde farklı olması bu sonucu açıklamaktadır. MICRO ve PICK\_UP (F1: 0,94) sınıfları da yüksek başarı göstermiştir. Görece düşük performans SEDAN (F1: 0,81) ve STATION\_WAGON (F1: 0,85) sınıflarında gözlemlenmiş olup bu durum aşağıdaki alt bölümde analiz edilmiştir.
+
+\subsection{Eğitim Grafikleri}
+
+Şekil~\ref{fig:loss}'te training ve validation loss değerlerinin epoch'lara göre değişimi gösterilmektedir. İlk epoch'larda hızlı bir öğrenme gözlemlenmekte, yaklaşık 10.\ epoch'tan sonra training loss azalmaya devam ederken validation loss plato yapmaktadır.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{outputs/loss_curve.png}
+\caption{Training \& Validation Loss grafiği.}
+\label{fig:loss}
+\end{figure}
+
+Şekil~\ref{fig:accuracy}'de training ve validation accuracy değerlerinin epoch'lara göre değişimi gösterilmektedir. Training accuracy \%99'un üzerine çıkarken validation accuracy \%88-90 bandında sabitlenmiştir.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{outputs/accuracy_curve.png}
+\caption{Training \& Validation Accuracy grafiği.}
+\label{fig:accuracy}
+\end{figure}
+
+\subsection{Confusion Matrix Analizi}
+
+Şekil~\ref{fig:cm}'de 8$\times$8 normalize edilmiş confusion matrix (karışıklık matrisi) sunulmuştur.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{outputs/confusion_matrix.png}
+\caption{Normalized Confusion Matrix (8$\times$8 heatmap).}
+\label{fig:cm}
+\end{figure}
+
+Diyagonal değerlerin tümü 0,78'in üzerindedir ve bu durum modelin genel başarısını yansıtmaktadır. Öne çıkan karışıklık örüntüleri şunlardır:
+
+\begin{itemize}
+  \item \textbf{STATION\_WAGON $\rightarrow$ diğer sınıflar (\%22):} Station wagon araçların recall değeri (0,78) en düşük olup sedan, SUV ve hatchback sınıflarıyla karışma eğilimi göstermektedir.
+  \item \textbf{SEDAN $\leftrightarrow$ HATCHBACK:} Bu iki sınıf arasında karşılıklı karışıklık gözlemlenmiştir; özellikle kompakt sedan ve hatchback modellerin gövde benzerliği buna yol açmaktadır.
+  \item \textbf{OPEN\_WHEEL:} \%100 recall ile en temiz sınıflandırmayı sağlamıştır. F1 yarış araçlarının benzersiz görünümü bu başarıyı açıklamaktadır.
+\end{itemize}
+
+%% ===================================================================
+\section{Web Arayüzü}
+%% ===================================================================
+
+Eğitilen model, Python tabanlı Streamlit~\cite{streamlit} çerçevesi kullanılarak geliştirilen bir web arayüzüne entegre edilmiştir. Arayüz, proje dokümanında istenen tüm bileşenleri içermektedir:
+
+\begin{enumerate}
+  \item \textbf{Görüntü Yükleme Alanı:} Kullanıcı bilgisayarından bir araç görseli seçerek yükleyebilir veya sürükle-bırak ile ekleyebilir. Desteklenen formatlar: JPG, PNG, BMP, WEBP.
+  \item \textbf{Görüntü Önizlemesi:} Yüklenen görsel ekranda büyük boyutta gösterilmektedir.
+  \item \textbf{Tahmin Butonu:} ``Tahmin Yap'' butonuna basıldığında model çalıştırılarak sonuç üretilmektedir.
+  \item \textbf{Tahmin Sonucu:} Tahmin edilen sınıf adı büyük ve belirgin şekilde, güven skoru ise yüzde formatında gösterilmektedir.
+  \item \textbf{Olasılık Dağılımı:} Tüm 8 sınıf için olasılık değerleri yatay çubuk grafik (bar chart) olarak görselleştirilmektedir.
+  \item \textbf{Yan Yana Layout:} Yüklenen görsel ile tahmin sonucu yan yana iki sütunlu düzende sunulmaktadır.
+\end{enumerate}
+
+Modelin ilk yüklenme süresi Streamlit'in \texttt{@st.cache\_resource} dekoratörü ile optimize edilmiş olup sonraki tahminlerde model yeniden yüklenmemektedir. Tek bir görsel için tahmin süresi CPU üzerinde ortalama 0,1--0,3 saniye aralığındadır.
+
+Arayüz tasarımında gradient arka planlar, glassmorphism efektli sonuç kartları ve özel CSS stilleri kullanılarak modern ve profesyonel bir görünüm elde edilmiştir.
+
+%% ===================================================================
+\section{Tartışma}
+%% ===================================================================
+
+\subsection{Güçlü Yönler}
+
+\begin{itemize}
+  \item \textbf{Yüksek genel doğruluk:} \%89,77 accuracy ve 0,8971 Macro F1-Score ile 8 sınıflı bir problem için tatmin edici bir performans elde edilmiştir.
+  \item \textbf{Dengeli sınıf performansı:} Sınıf ağırlıklandırma sayesinde az temsil edilen sınıflarda da kabul edilebilir F1 değerleri sağlanmıştır.
+  \item \textbf{Küçük model boyutu:} 15,6 MB'lık model boyutu, 95 MB sınırının çok altında kalmış ve taşınabilirlik açısından avantaj sağlamıştır.
+  \item \textbf{Script uyumluluğu:} PredictionScript.txt ve Test.txt ile tam uyumluluk sağlanmış, \texttt{test\_uyumluluk.py} ile 6 farklı entegrasyon testi başarıyla geçilmiştir.
+  \item \textbf{Kapsamlı augmentation:} Rastgele kırpma, döndürme, çevirme ve renk değişimi ile modelin genelleme kapasitesi güçlendirilmiştir.
+\end{itemize}
+
+\subsection{Sınırlılıklar}
+
+\begin{itemize}
+  \item \textbf{Overfitting belirtisi:} Training loss ($\sim$0,028) ile validation loss ($\sim$0,37) arasındaki fark, modelin eğitim verisine kısmi ezber yaptığını göstermektedir. Daha fazla veri veya daha agresif augmentation bu farkı azaltabilir.
+  \item \textbf{Zayıf sınıflar:} SEDAN (F1: 0,81) ve STATION\_WAGON (F1: 0,85) sınıflarında diğer sınıflara kıyasla düşük performans gözlemlenmiştir. Bu sınıfların hatchback ve SUV gibi araç tipleriyle görsel benzerliği bu duruma yol açmaktadır.
+  \item \textbf{Veri seti boyutu:} $\sim$4.300 görsel, derin öğrenme standartlarına göre nispeten küçük bir veri setidir. Veri artırma bu sınırlamayı kısmen telafi etmiştir.
+\end{itemize}
+
+\subsection{İyileştirme Önerileri}
+
+\begin{enumerate}
+  \item Zayıf sınıflar (SEDAN, STATION\_WAGON) için hedefli veri toplama yapılarak sınıf dengesinin iyileştirilmesi.
+  \item Mixup veya CutMix gibi gelişmiş augmentation tekniklerinin denenmesi.
+  \item EfficientNet-B2 veya ConvNeXt gibi daha güçlü mimarilerin karşılaştırmalı olarak test edilmesi.
+  \item Test-Time Augmentation (TTA) ile tahmin doğruluğunun artırılması.
+\end{enumerate}
+
+%% ===================================================================
+\section{Sonuç}
+%% ===================================================================
+
+Bu çalışmada, EfficientNet-B0 mimarisi ve transfer learning yöntemi kullanılarak 8 farklı araç gövde tipinin sınıflandırılması başarıyla gerçekleştirilmiştir. Kaggle, Roboflow ve Google Görseller kaynaklarından oluşturulan $\sim$4.300 görsellik özelleştirilmiş veri seti üzerinde model eğitilmiş; doğrulama setinde \%89,77 genel doğruluk ve 0,8971 Macro F1-Score değerlerine ulaşılmıştır.
+
+Veri artırma, sınıf ağırlıklandırma, ReduceLROnPlateau scheduler ve EarlyStopping gibi teknikler bir arada kullanılarak modelin hem genelleme kapasitesi güçlendirilmiş hem de overfitting kontrol altında tutulmuştur. 15,6 MB'lık model boyutu ile belirlenen 95 MB sınırının çok altında kalınmıştır.
+
+Streamlit ile geliştirilen web arayüzü; görsel yükleme, canlı tahmin, güven skoru ve 8 sınıflı olasılık dağılımı görselleştirmesi sunarak kullanıcı dostu bir deneyim sağlamıştır. Hocanın paylaştığı PredictionScript.txt ve Test.txt dosyaları ile tam entegrasyon sağlanmış ve uyumluluk testleri başarıyla tamamlanmıştır.
+
+Gelecek çalışmalarda veri seti genişletme, ileri augmentation teknikleri ve alternatif model mimarilerinin denenmesi planlanmaktadır.
+
+\begin{thebibliography}{10}
+
+\bibitem{tan2019efficientnet}
+M. Tan ve Q. V. Le, ``EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks,'' \textit{Proc. Int. Conf. Machine Learning (ICML)}, ss.~6105--6114, 2019.
+
+\bibitem{deng2009}
+J. Deng, W. Dong, R. Socher, L. J. Li, K. Li ve L. Fei-Fei, ``ImageNet: A Large-Scale Hierarchical Image Database,'' \textit{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, ss.~248--255, 2009.
+
+\bibitem{lecun2015}
+Y. LeCun, Y. Bengio ve G. Hinton, ``Deep Learning,'' \textit{Nature}, cilt~521, sayı~7553, ss.~436--444, 2015.
+
+\bibitem{felzenszwalb2010}
+P. F. Felzenszwalb, R. B. Girshick, D. McAllester ve D. Ramanan, ``Object Detection with Discriminatively Trained Part-Based Models,'' \textit{IEEE Trans. Pattern Analysis and Machine Intelligence}, cilt~32, sayı~9, ss.~1627--1645, 2010.
+
+\bibitem{kingma2014adam}
+D. P. Kingma ve J. Ba, ``Adam: A Method for Stochastic Optimization,'' \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2015.
+
+\bibitem{kaggle_cars}
+A. Boukhris, ``Cars Body Type Cropped,'' \textit{Kaggle}, 2024. [Çevrimiçi]. Erişim: https://www.kaggle.com/datasets/ademboukhris/cars-body-type-cropped
+
+\bibitem{kaggle_stanford}
+M. Mahurkar, ``Stanford Car Body Type Data,'' \textit{Kaggle}, 2024. [Çevrimiçi]. Erişim: https://www.kaggle.com/datasets/mayurmahurkar/stanford-car-body-type-data
+
+\bibitem{streamlit}
+Streamlit Inc., ``Streamlit: A faster way to build and share data apps,'' \textit{streamlit.io}, 2024. [Çevrimiçi]. Erişim: https://streamlit.io/
+
+\bibitem{pytorch}
+A. Paszke vd., ``PyTorch: An Imperative Style, High-Performance Deep Learning Library,'' \textit{Advances in Neural Information Processing Systems (NeurIPS)}, cilt~32, 2019.
+
+\bibitem{he2016resnet}
+K. He, X. Zhang, S. Ren ve J. Sun, ``Deep Residual Learning for Image Recognition,'' \textit{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, ss.~770--778, 2016.
+
+\end{thebibliography}
+
+\end{document}

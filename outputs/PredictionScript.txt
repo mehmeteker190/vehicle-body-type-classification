@@ -1,0 +1,134 @@
+# HAZIRLANACAK TAHMİN SCRIPTINDE UYGULANMASI VE DİKKAT EDİLMESİ GEREKEN ADIM VE KURALLAR
+
+# Yüklemeden önce ziplenecek klasörün ismi gruptaki öğrencilerin öğrenci numarası olmalıdır. Tek kişilik grup için klasör ismi: 220201XXX Çift kişilik grup için klasör ismi: 220201XXX_220201XXX
+# Klasörün içerisinde hazırladığınız düzenlerdiğiniz def Predict(file_path) fonksiyon ve kodlarınızın bulunduğu PredictionScript.txt dosyası ve bu dosyada çalıştıracağınız eğitilmiş modeliniz ve yöntemle ilgili dosyalar bulunmalıdır
+# Test verisi aşağıdaki hiyerarşik gösterime uygun biçimde testdata klasörünün içerisindeki her sınıf için ayrı alt klasörlerin içerisinde olacak şekilde hazırlanacaktır.
+#testdata/
+#│
+#├── 1/...
+#├── 2/...
+#└── 3/...
+#└── 4/...
+#└── 5/...
+#└── 6/...
+#└── 7/...
+#└── 8/...
+
+# Predict(file_path)--> file_path fonksiyon parametresi testdata klasörünün dosya yolunu parametre olarak alacaktır.
+# Kullanılacak kütüphaneler ve yükleme komut satırları buraya eklenmelidir "!pip ..., import..."
+# "Preds.txt" dosyasının içerik formatı aşağıdaki kod satırında belirtildiği gibi birebir aynı olmalı değiştirilmemeli ve sadece dosyanın uzantısıyla beraber ismi verilmeli dosya yolu verilmemeli
+# Preds.txt dosyası bu scriptin bulunduğu (Modelinizin ve script textinizin bulunduğu) dizine oluşturularak kaydedilmelidir.
+# Hazırladığınız bu kod Python 3 kullanılarak Colab ortamında çalışacak şekilde hazırlanmalıdır.
+# Hazırladığınız bu kodun bulunduğu script text PredictionScript.txt isimli bir text dosyasına kaydedilerek diğer model dosyalarınızla birlikte 220201XXX_220201XXX klasörüne eklenmelidir.
+# Hazırladığınız script istenen formata uygun biçimde edestekte paylaşılan Test.txt dosyasındaki script çalıştırılarak entegrasyonunuzun doğru olup olmadığı önceden test edilmeli sonradan telafi edilemeyecektir.
+
+# Gerekli kütüphaneler:
+!pip install torch torchvision Pillow
+
+import os
+import torch
+import torch.nn as nn
+from torchvision import transforms, models
+from PIL import Image
+
+
+# ============================================================
+# Model Mimarisi (EfficientNet-B0, 8 sınıf)
+# ============================================================
+def build_model():
+    """EfficientNet-B0 modelini 8 sınıf için oluşturur"""
+    model = models.efficientnet_b0(weights=None)
+    in_features = model.classifier[1].in_features
+    model.classifier = nn.Sequential(
+        nn.Dropout(p=0.3),
+        nn.Linear(in_features, 8)
+    )
+    return model
+
+
+# ============================================================
+# Görsel Ön İşleme Transform Pipeline
+# ============================================================
+inference_transform = transforms.Compose([
+    transforms.Resize((256, 256)),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize(
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225]
+    ),
+])
+
+
+def Predict(file_path):
+
+    # file_path dosya yolundaki testdata klasöründeki dosyaların dosya isimleri ve tahmin sonuçları elde edilerek aşağıdaki formata uygun biçimde Preds.txt dosyasına kaydedilmelidir
+
+    # Model dosyasının yolu (/content/ dizininde olmalı)
+    model_path = "/content/best_model.pth"
+
+    # Cihaz seçimi
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # Model yükle
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+    model = build_model()
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model = model.to(device)
+    model.eval()
+
+    # Model çıktı indeksi → proje etiketi (1-8) mapping
+    idx_to_label = checkpoint["idx_to_label"]
+
+    image_names = []
+    preds = []
+
+    # testdata/ altındaki tüm alt klasörleri dolaş
+    if os.path.isdir(file_path):
+        for root, dirs, files in os.walk(file_path):
+            for file_name in sorted(files):
+                # Sadece görsel dosyaları işle
+                ext = file_name.lower().split('.')[-1]
+                if ext not in ['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff']:
+                    continue
+
+                img_path = os.path.join(root, file_name)
+
+                try:
+                    # Görseli yükle ve ön işle
+                    img = Image.open(img_path).convert("RGB")
+                    input_tensor = inference_transform(img).unsqueeze(0).to(device)
+
+                    # Tahmin
+                    with torch.no_grad():
+                        outputs = model(input_tensor)
+                        _, predicted_idx = torch.max(outputs, 1)
+                        predicted_idx = predicted_idx.item()
+
+                    # Model indeksini proje etiketine (1-8) dönüştür
+                    project_label = idx_to_label[predicted_idx]
+
+                    image_names.append(file_name)
+                    preds.append(project_label)
+
+                except Exception as e:
+                    print(f"Hata ({file_name}): {e}")
+                    continue
+
+    filename = f"/content/Preds.txt"
+    f = open(filename, "w", encoding="utf-8")
+
+    for i in range(len(preds)):
+
+        line = (
+            f"{image_names[i]} | Pred: {preds[i]} "  #Bu satırdaki format birebir aynı olmalı değiştirilmemeli ve sadece dosyanın uzantısıyla beraber ismi verilmeli dosya yolu verilmemeli
+        )
+
+        print(line)
+
+        f.write(line + "\n")
+
+    f.close()
+
+    print(f"\nToplam {len(preds)} görsel tahmin edildi.")
+    print(f"Sonuçlar {filename} dosyasına kaydedildi.")
